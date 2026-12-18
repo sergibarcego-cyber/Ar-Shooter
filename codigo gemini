@@ -1,0 +1,1377 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>TACTICAL AR: PRO v2 — Shooter de Realidad Aumentada</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js" defer></script>
+<style>
+  :root {
+    --bg: #05090e;
+    --panel: rgba(8, 15, 24, 0.86);
+    --border: rgba(0, 229, 255, 0.28);
+    --cyan: #00e5ff;
+    --green: #00ff88;
+    --amber: #ffb300;
+    --red: #ff3b5c;
+    --text: #e8f4f8;
+    --muted: #8aa0ad;
+  }
+  * { box-sizing: border-box; user-select: none; -webkit-user-select: none; touch-action: manipulation; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+    background: var(--bg); color: var(--text);
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  }
+
+  /* Capas visuales strictly non-blocking */
+  #videoFeed, #simCanvas, #threeCanvas, #hudCanvas, #scopeOverlay, #dmgFlash, #iffBanner, #camToast {
+    position: fixed; inset: 0; width: 100%; height: 100%;
+    pointer-events: none !important;
+  }
+  #videoFeed { z-index: 1; object-fit: cover; display: none; background: #000; }
+  #simCanvas { z-index: 2; }
+  #threeCanvas { z-index: 3; }
+  #hudCanvas { z-index: 4; }
+  #scopeOverlay {
+    z-index: 5; display: none;
+    background: radial-gradient(circle at center, transparent 22%, rgba(0,0,0,0.96) 44%);
+  }
+  #dmgFlash {
+    z-index: 6; opacity: 0; transition: opacity 0.12s;
+    background: radial-gradient(circle, transparent 42%, rgba(255,59,92,0.58));
+  }
+  #iffBanner {
+    inset: auto; top: 41%; left: 50%; transform: translate(-50%, -50%);
+    width: auto; height: auto; z-index: 8; display: none;
+    font-size: 11px; font-weight: 800; letter-spacing: 0.9px;
+    padding: 4px 10px; border-radius: 5px;
+    background: rgba(0,255,136,0.18); color: var(--green);
+    border: 1px solid rgba(0,255,136,0.5);
+    backdrop-filter: blur(6px);
+  }
+  #camToast {
+    inset: auto; top: 14px; left: 50%; transform: translateX(-50%);
+    width: min(92vw, 440px); height: auto; z-index: 50; display: none;
+    padding: 10px 14px; border-radius: 10px; font-size: 12px; line-height: 1.4;
+    background: rgba(255,59,92,0.18); color: #ffdce2;
+    border: 1px solid rgba(255,59,92,0.55); backdrop-filter: blur(10px);
+    text-align: center;
+  }
+
+  /* UI interactiva */
+  #uiLayer {
+    position: fixed; inset: 0; z-index: 15; pointer-events: none;
+    display: flex; flex-direction: column; justify-content: space-between;
+  }
+  .interactive { pointer-events: auto !important; }
+  .hidden { display: none !important; }
+
+  .top-bar { display: flex; justify-content: space-between; align-items: flex-start; padding: 10px 12px; gap: 8px; }
+  .hud-card {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 12px; padding: 8px 11px; backdrop-filter: blur(10px);
+    font-size: 12px; max-width: 68vw;
+  }
+  .hp-bar, .heat-bar {
+    width: 128px; height: 7px; background: rgba(255,255,255,0.12);
+    border-radius: 4px; overflow: hidden; margin-top: 4px;
+  }
+  .hp-fill { height: 100%; background: linear-gradient(90deg, var(--green), #7cffb2); width: 100%; transition: width 0.14s; }
+  .hp-fill.low { background: linear-gradient(90deg, var(--red), #ff7b90); }
+  .heat-fill { height: 100%; background: linear-gradient(90deg, #00e5ff, #ffb300, #ff3b5c); width: 0%; transition: width 0.08s; }
+
+  .row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .badge {
+    font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 4px;
+    background: rgba(0,229,255,0.15); color: var(--cyan);
+    border: 1px solid var(--border); letter-spacing: 0.4px;
+  }
+  .badge.green { background: rgba(0,255,136,0.15); color: var(--green); border-color: rgba(0,255,136,0.38); }
+  .badge.amber { background: rgba(255,179,0,0.15); color: var(--amber); border-color: rgba(255,179,0,0.38); }
+  .badge.red { background: rgba(255,59,92,0.18); color: var(--red); border-color: rgba(255,59,92,0.45); }
+
+  /* Brújula horizontal */
+  #compassBar {
+    position: fixed; top: 8px; left: 50%; transform: translateX(-50%);
+    width: 190px; height: 22px; z-index: 12; pointer-events: none;
+    background: rgba(8,15,24,0.72); border: 1px solid var(--border);
+    border-radius: 11px; display: flex; align-items: center; justify-content: center;
+    font-size: 11px; font-weight: 700; letter-spacing: 1px; color: var(--cyan);
+    backdrop-filter: blur(6px);
+  }
+
+  /* Radar */
+  #radarWrap {
+    width: 98px; height: 98px; border-radius: 50%;
+    background: rgba(5,12,20,0.86); border: 1.5px solid var(--border);
+    position: relative; overflow: hidden; box-shadow: 0 0 18px rgba(0,229,255,0.16);
+    flex-shrink: 0;
+  }
+  #radarCanvas { position: static; width: 100%; height: 100%; }
+
+  /* Botones */
+  button {
+    font-family: inherit; font-weight: 700; letter-spacing: 0.45px;
+    cursor: pointer; border-radius: 8px; border: 1px solid var(--border);
+    background: rgba(0,229,255,0.12); color: var(--text);
+    padding: 9px 13px; font-size: 12px;
+    transition: transform 0.08s, background 0.15s;
+  }
+  button:active { transform: scale(0.95); }
+  button.primary { background: linear-gradient(135deg, #00c6ff, #0072ff); border-color: transparent; color: #fff; }
+  button.success { background: linear-gradient(135deg, #00e676, #00a152); border-color: transparent; color: #05160c; }
+  button.danger { background: linear-gradient(135deg, #ff3b5c, #c62828); border-color: transparent; color: #fff; }
+  button.small { padding: 5px 8px; font-size: 10px; }
+
+  .bottom-bar { display: flex; justify-content: space-between; align-items: flex-end; padding: 12px; gap: 10px; }
+  .stance-group { display: flex; flex-direction: column; gap: 6px; }
+  .fire-controls { display: flex; align-items: center; gap: 10px; }
+  #fireBtn {
+    width: 78px; height: 78px; border-radius: 50%;
+    background: radial-gradient(circle, rgba(255,59,92,0.92), rgba(155,10,35,0.96));
+    border: 3px solid rgba(255,255,255,0.7); font-size: 12px;
+    box-shadow: 0 0 24px rgba(255,59,92,0.45);
+  }
+  #adsBtn, #reloadBtn { width: 52px; height: 52px; border-radius: 50%; font-size: 11px; padding: 0; }
+
+  /* Modales */
+  .overlay {
+    position: fixed; inset: 0; z-index: 30;
+    background: rgba(4, 8, 14, 0.88); backdrop-filter: blur(10px);
+    display: flex; align-items: center; justify-content: center;
+    padding: 14px; overflow-y: auto; pointer-events: auto;
+  }
+  .modal {
+    width: 100%; max-width: 540px; max-height: 92vh; overflow-y: auto;
+    background: #0c1622; border: 1px solid var(--border);
+    border-radius: 16px; padding: 18px;
+    box-shadow: 0 20px 60px rgba(0,0,0,0.7);
+  }
+  .modal h1, .modal h2 { margin: 0 0 8px; letter-spacing: 0.7px; }
+  .modal h1 { font-size: 22px; color: var(--cyan); }
+  .modal p { margin: 0 0 12px; color: var(--muted); font-size: 13px; line-height: 1.45; }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .card {
+    background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.09);
+    border-radius: 10px; padding: 10px;
+  }
+  .card.active { border-color: var(--cyan); background: rgba(0,229,255,0.09); }
+  .slider-row { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; font-size: 12px; }
+  .slider-row input[type=range] { width: 100%; accent-color: var(--cyan); }
+  select, input[type=text] {
+    width: 100%; background: #070e17; color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 13px;
+  }
+  .progress-bar { width: 100%; height: 10px; background: rgba(255,255,255,0.1); border-radius: 6px; overflow: hidden; margin: 8px 0; }
+  .progress-fill { height: 100%; background: linear-gradient(90deg, var(--cyan), var(--green)); width: 0%; transition: width 0.15s; }
+  .check-pill {
+    font-size: 11px; padding: 5px 8px; border-radius: 6px;
+    background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.12);
+    display: flex; justify-content: space-between;
+  }
+  .check-pill.ok { border-color: rgba(0,255,136,0.45); color: var(--green); }
+  .check-pill.warn { border-color: rgba(255,179,0,0.45); color: var(--amber); }
+</style>
+</head>
+<body>
+
+<video id="videoFeed" autoplay playsinline muted></video>
+<canvas id="simCanvas"></canvas>
+<canvas id="threeCanvas"></canvas>
+<canvas id="hudCanvas"></canvas>
+<div id="scopeOverlay"></div>
+<div id="dmgFlash"></div>
+<div id="iffBanner">BLANCO CONFIRMADO</div>
+<div id="camToast"></div>
+
+<div id="compassBar" class="hidden">N · 0°</div>
+
+<!-- HUD IN-GAME -->
+<div id="uiLayer" class="hidden">
+  <div class="top-bar">
+    <div class="hud-card interactive">
+      <div class="row">
+        <strong id="hudWeaponName">PISTOLA 9MM</strong>
+        <span class="badge" id="hudModeBadge">DUELO</span>
+        <span class="badge amber" id="hudCoins">1500 CR</span>
+        <span class="badge green" id="hudEngineBadge">3D PBR</span>
+      </div>
+      <div class="hp-bar"><div class="hp-fill" id="hpFill"></div></div>
+      <div class="heat-bar" title="Temperatura del cañón"><div class="heat-fill" id="heatFill"></div></div>
+      <div class="row" style="margin-top:5px; color:var(--muted); font-size:10px;">
+        <span id="hudAmmo">15 / 60</span> ·
+        <span id="hudStance">DE PIE (183cm)</span> ·
+        <span id="hudLight">LUZ 85%</span> ·
+        <span id="hudTemp">TEMP 0%</span>
+      </div>
+      <div class="row" style="margin-top:6px;">
+        <button type="button" class="small" onclick="openCalibration()">CAL</button>
+        <button type="button" class="small" onclick="openShop()">TIENDA</button>
+        <button type="button" class="small" id="xrayBtn" onclick="toggleXray()">RAYOS X: OFF</button>
+        <button type="button" class="small" id="iffBtn" onclick="toggleIFF()">IFF: ON</button>
+        <button type="button" class="small" onclick="calibrateNorth()">CAL N</button>
+        <button type="button" class="small danger" onclick="returnToMenu()">MENÚ</button>
+      </div>
+    </div>
+
+    <div id="radarWrap" class="interactive" title="Radar Táctico IFF (10/20/30m)">
+      <canvas id="radarCanvas" width="98" height="98"></canvas>
+    </div>
+  </div>
+
+  <div class="bottom-bar">
+    <div class="stance-group interactive">
+      <button type="button" class="small" onclick="setStance('standing')">DE PIE</button>
+      <button type="button" class="small" onclick="setStance('crouching')">AGACHADO</button>
+      <button type="button" class="small" onclick="setStance('prone')">TUMBADO</button>
+    </div>
+
+    <div class="fire-controls interactive">
+      <button type="button" id="reloadBtn" onclick="reloadWeapon()">REC</button>
+      <button type="button" id="adsBtn" onclick="toggleADS()">ADS</button>
+      <button type="button" id="fireBtn">FUEGO</button>
+    </div>
+  </div>
+</div>
+
+<!-- MENÚ PRINCIPAL -->
+<div id="menuModal" class="overlay">
+  <div class="modal">
+    <div class="row" style="justify-content:space-between; margin-bottom:6px;">
+      <h1>TACTICAL AR: PRO</h1>
+      <span class="badge green">v2.0 · 3D PBR + AR</span>
+    </div>
+    <p>Shooter AR con motor 3D PBR en primera persona (acero cepillado, polímero, guantes tácticos, cerrojo móvil, láser, mira holográfica/telescópica), cámara real con diagnóstico automático, radar GPS IFF y escáner biométrico de 4 ángulos.</p>
+
+    <div class="card" style="margin-bottom:10px;">
+      <div class="row" style="justify-content:space-between; margin-bottom:6px;">
+        <strong style="font-size:12px;">MODO DE JUEGO</strong>
+        <span class="badge" id="roomStatus">OFFLINE / LOCAL</span>
+      </div>
+      <select id="modeSelect">
+        <option value="duel">Duelo Táctico (1v1 / Todos)</option>
+        <option value="chamber">Uno en la Recámara (1 bala, 1 baja)</option>
+        <option value="gungame">Juego de Armas (Progresión)</option>
+        <option value="ballistic">Balístico Realista (Caída + Daño Zona)</option>
+        <option value="sniper">Solo Franco (Mira Telescópica)</option>
+      </select>
+    </div>
+
+    <div class="grid-2" style="margin-bottom:10px;">
+      <div class="card">
+        <strong style="font-size:12px;">SALA COMPARTIDA</strong>
+        <input type="text" id="roomCode" placeholder="Ej: MALLORCA-01" style="margin-top:6px;">
+      </div>
+      <div class="card">
+        <strong style="font-size:12px;">TU ALIAS</strong>
+        <input type="text" id="playerName" value="Sergi" style="margin-top:6px;">
+      </div>
+    </div>
+
+    <div class="grid-2" style="margin-bottom:12px;">
+      <button type="button" class="primary" onclick="startGame(true)">ACTIVAR CÁMARA REAL</button>
+      <button type="button" class="success" onclick="startGame(false)">MODO SIMULACIÓN</button>
+      <button type="button" onclick="openScanner()">ESCÁNER BIOMÉTRICO (4 ÁNGULOS)</button>
+      <button type="button" onclick="openCalibration()">CALIBRAR ALTURA / GIRO</button>
+    </div>
+    <button type="button" style="width:100%;" onclick="openShop()">ARMERÍA Y TIENDA (1500 CR)</button>
+  </div>
+</div>
+
+<!-- ESCÁNER BIOMÉTRICO 4 ÁNGULOS -->
+<div id="scannerModal" class="overlay hidden">
+  <div class="modal">
+    <div class="row" style="justify-content:space-between;">
+      <h2>ESCÁNER BIOMÉTRICO</h2>
+      <span class="badge" id="scanPhaseBadge">1/4 · FRENTE</span>
+    </div>
+    <p id="scanInstruction">Coloca al rival de frente a 2–3 metros con fondo uniforme y buena luz. El sistema segmenta píxeles y genera el mapa de calor anatómico.</p>
+
+    <div class="progress-bar"><div class="progress-fill" id="scanProgress"></div></div>
+    <div class="row" style="justify-content:space-between; font-size:11px; color:var(--muted); margin-bottom:10px;">
+      <span id="scanPctText">Píxeles válidos: 0%</span>
+      <span id="scanEstText">Estatura est.: -- cm · Hombros: -- cm</span>
+    </div>
+
+    <div class="grid-2" style="margin-bottom:12px;">
+      <div class="check-pill ok" id="chkDist"><span>Distancia (2–3m)</span><span>OK</span></div>
+      <div class="check-pill ok" id="chkLight"><span>Luz / Fondo</span><span>OK</span></div>
+      <div class="check-pill warn" id="chkStable"><span>Pulso cámara</span><span>MANTÉN</span></div>
+      <div class="check-pill ok" id="chkBody"><span>Cuerpo completo</span><span>OK</span></div>
+    </div>
+
+    <div class="card" style="margin-bottom:12px; font-size:12px;">
+      <strong>Zonas mapeadas en cápsulas anatómicas:</strong><br>
+      <span style="color:var(--muted);">Cabeza (2.5x) · Cuello (2.0x) · Pecho/Corazón (1.5x) · Abdomen (1.2x) · Brazos/Manos (0.7x) · Piernas/Pies (0.8x)</span>
+    </div>
+
+    <div class="row" style="justify-content:space-between;">
+      <button type="button" class="primary" onclick="captureScanStep()">CAPTURAR ÁNGULO</button>
+      <button type="button" onclick="resetScanner()">REINICIAR</button>
+      <button type="button" onclick="closeModals()">CERRAR</button>
+    </div>
+  </div>
+</div>
+
+<!-- CALIBRACIÓN COMPLETA -->
+<div id="calModal" class="overlay hidden">
+  <div class="modal">
+    <h2>CALIBRACIÓN DEL JUGADOR</h2>
+    <p>Ajusta tu estatura real, postura, mano dominante y horizonte para que el cálculo de impacto y el radar GPS coincidan con tu punto de vista real.</p>
+
+    <div class="slider-row">
+      <div class="row" style="justify-content:space-between;">
+        <span>Altura del jugador: <strong id="calHeightVal">183 cm</strong></span>
+        <button type="button" class="small" onclick="setHeightPreset(183)">Preset 183cm</button>
+      </div>
+      <input type="range" id="calHeight" min="150" max="210" value="183" oninput="updateCalUI()">
+    </div>
+
+    <div class="grid-3" style="margin-bottom:12px;">
+      <button type="button" class="small" id="btnHandR" onclick="setHand('right')">DIESTRO</button>
+      <button type="button" class="small" id="btnHandL" onclick="setHand('left')">ZURDO</button>
+      <button type="button" class="small primary" onclick="calibrateHorizon()">HORIZONTE 0°</button>
+    </div>
+
+    <div class="slider-row">
+      <span>Sensibilidad Giroscopio / Ratón: <strong id="calSensVal">1.0x</strong></span>
+      <input type="range" id="calSens" min="0.4" max="2.5" step="0.1" value="1.0" oninput="updateCalUI()">
+    </div>
+
+    <div class="slider-row">
+      <span>Declinación Magnética / Ajuste Norte: <strong id="calDeclVal">0°</strong></span>
+      <input type="range" id="calDecl" min="-30" max="30" step="1" value="0" oninput="updateCalUI()">
+    </div>
+
+    <div class="card" style="margin-bottom:12px; font-size:12px;">
+      Altura de cámara efectiva: <strong id="calCamHeight">171 cm</strong> · Mano: <strong id="calHandLabel">DIESTRO</strong>
+    </div>
+
+    <div class="row" style="justify-content:flex-end;">
+      <button type="button" class="primary" onclick="closeModals()">GUARDAR Y VOLVER</button>
+    </div>
+  </div>
+</div>
+
+<!-- ARMERÍA Y TIENDA -->
+<div id="shopModal" class="overlay hidden">
+  <div class="modal">
+    <div class="row" style="justify-content:space-between; margin-bottom:8px;">
+      <h2>ARMERÍA Y TIENDA</h2>
+      <span class="badge amber" id="shopCredits">1500 CR</span>
+    </div>
+    <div class="grid-2" id="weaponList" style="margin-bottom:12px;"></div>
+    <div class="row" style="justify-content:flex-end;">
+      <button type="button" onclick="closeModals()">CERRAR</button>
+    </div>
+  </div>
+</div>
+
+<!-- VICTORIA / FIN -->
+<div id="endModal" class="overlay hidden">
+  <div class="modal" style="text-align:center;">
+    <h1 id="endTitle">¡VICTORIA!</h1>
+    <p id="endStats">Has eliminado al objetivo confirmado.</p>
+    <div class="row" style="justify-content:center;">
+      <button type="button" class="primary" onclick="restartMatch()">JUGAR DE NUEVO</button>
+      <button type="button" onclick="returnToMenu()">MENÚ</button>
+    </div>
+  </div>
+</div>
+
+<script>
+// ================================================================
+//  CONFIGURACIÓN GLOBAL Y ARMAS
+// ================================================================
+const WEAPONS = [
+  { id: 'pistol',  name: 'Pistola 9mm',  dmg: 28, mag: 15, res: 60,  rpm: 340, recoil: 0.022, reload: 1.2, price: 0,    owned: true,  metal: 0x3b444f, accent: 0x1c2128, scope: false, twoHand: false, barrelLen: 0.30, bodyLen: 0.34, heatPerShot: 7 },
+  { id: 'smg',     name: 'Subfusil MPX', dmg: 20, mag: 30, res: 120, rpm: 760, recoil: 0.015, reload: 1.6, price: 400,  owned: true,  metal: 0x2c343d, accent: 0x181c22, scope: false, twoHand: true,  barrelLen: 0.44, bodyLen: 0.56, heatPerShot: 4 },
+  { id: 'rifle',   name: 'Rifle MK18',   dmg: 34, mag: 30, res: 90,  rpm: 600, recoil: 0.026, reload: 1.9, price: 650,  owned: false, metal: 0x5c4b3c, accent: 0x22262b, scope: false, twoHand: true,  barrelLen: 0.56, bodyLen: 0.68, heatPerShot: 5.5 },
+  { id: 'shotgun', name: 'Escopeta M4',  dmg: 68, mag: 7,  res: 28,  rpm: 115, recoil: 0.062, reload: 2.3, price: 800,  owned: false, metal: 0x2f373f, accent: 0x1a1e24, scope: false, twoHand: true,  barrelLen: 0.64, bodyLen: 0.72, heatPerShot: 14 },
+  { id: 'deagle',  name: 'Desert Eagle', dmg: 54, mag: 7,  res: 35,  rpm: 185, recoil: 0.050, reload: 1.5, price: 950,  owned: false, metal: 0xc29b38, accent: 0x222428, scope: false, twoHand: false, barrelLen: 0.36, bodyLen: 0.40, heatPerShot: 11 },
+  { id: 'sniper',  name: 'Franco AWM',   dmg: 96, mag: 5,  res: 20,  rpm: 62,  recoil: 0.080, reload: 2.6, price: 1200, owned: false, metal: 0x3b4e3c, accent: 0x1c2220, scope: true,  twoHand: true,  barrelLen: 0.82, bodyLen: 0.84, heatPerShot: 18 },
+];
+
+const state = {
+  inGame: false,
+  useCamera: false,
+  cameraActive: false,
+  mode: 'duel',
+  credits: 1500,
+  hp: 100,
+  maxHp: 100,
+  weaponIdx: 0,
+  ammo: 15,
+  reserve: 60,
+  reloading: false,
+  reloadProg: 0,
+  ads: false,
+  xray: false,
+  iffEnabled: true,
+  firing: false,
+  lastShot: 0,
+  heat: 0,
+  overheated: false,
+  // Calibración
+  heightCm: 183,
+  stance: 'standing',
+  hand: 'right',
+  sens: 1.0,
+  declination: 0,
+  pitchOffset: 0,
+  // Sensores
+  yaw: 0,
+  pitch: 0,
+  northOffset: 0,
+  ambientLight: 0.85,
+  // Rival
+  target: {
+    name: 'Marc',
+    hp: 100,
+    maxHp: 100,
+    x: 0.5, y: 0.52,
+    vx: 0.0017,
+    dist: 14,
+    shirtColor: '#2e7d32'
+  },
+  // Efectos
+  recoilKick: 0,
+  blowback: 0,
+  hitMarker: 0,
+  muzzleFlash: 0,
+  floatingTexts: [],
+  scanStep: 0,
+  scanPct: 0,
+  kills: 0,
+  shots: 0,
+  hits: 0,
+  headshots: 0
+};
+
+// Referencias DOM
+const videoFeed = document.getElementById('videoFeed');
+const simCanvas = document.getElementById('simCanvas');
+const simCtx = simCanvas.getContext('2d');
+const threeCanvas = document.getElementById('threeCanvas');
+const hudCanvas = document.getElementById('hudCanvas');
+const hudCtx = hudCanvas.getContext('2d');
+const radarCanvas = document.getElementById('radarCanvas');
+const radarCtx = radarCanvas.getContext('2d');
+
+// Canvas reducido para muestreo de luz real
+const lightCanvas = document.createElement('canvas');
+lightCanvas.width = 32; lightCanvas.height = 32;
+const lightCtx = lightCanvas.getContext('2d');
+
+// ================================================================
+//  MOTOR 3D PBR EN THREE.JS (ARMAS + BRAZOS + CASQUILLOS + LÁSER)
+// ================================================================
+let renderer3D = null, scene3D = null, camera3D = null;
+let gunPivot = null, gunModel = null, boltMesh = null, magMesh = null, muzzleLight = null, muzzleMesh = null;
+let hemiLight = null, dirLight = null;
+let casings = [], tracers = [];
+let threeReady = false;
+
+function makeBrushedMetalTexture() {
+  const c = document.createElement('canvas'); c.width = 256; c.height = 256;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#5a6169'; ctx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 650; i++) {
+    const y = Math.random() * 256;
+    const v = 70 + Math.floor(Math.random() * 55);
+    ctx.fillStyle = `rgba(${v},${v},${v},0.35)`;
+    ctx.fillRect(0, y, 256, 1 + Math.random() * 1.5);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+function makeCarbonTexture() {
+  const c = document.createElement('canvas'); c.width = 128; c.height = 128;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#181c22'; ctx.fillRect(0, 0, 128, 128);
+  for (let y = 0; y < 128; y += 8) {
+    for (let x = 0; x < 128; x += 8) {
+      ctx.fillStyle = ((x + y) / 8) % 2 === 0 ? '#242933' : '#14181d';
+      ctx.fillRect(x, y, 7, 7);
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(3, 3);
+  return tex;
+}
+
+function initThree() {
+  try {
+    if (typeof THREE === 'undefined') {
+      document.getElementById('hudEngineBadge').textContent = '2D FALLBACK';
+      return;
+    }
+    renderer3D = new THREE.WebGLRenderer({ canvas: threeCanvas, alpha: true, antialias: true });
+    renderer3D.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer3D.setSize(window.innerWidth, window.innerHeight);
+
+    scene3D = new THREE.Scene();
+    camera3D = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.05, 50);
+    camera3D.position.set(0, 0, 0);
+
+    hemiLight = new THREE.HemisphereLight(0xcfe8ff, 0x202a36, 1.15);
+    scene3D.add(hemiLight);
+    dirLight = new THREE.DirectionalLight(0xffffff, 1.35);
+    dirLight.position.set(2, 3, 2);
+    scene3D.add(dirLight);
+
+    gunPivot = new THREE.Group();
+    scene3D.add(gunPivot);
+
+    threeReady = true;
+    buildWeapon3D(WEAPONS[state.weaponIdx]);
+  } catch (err) {
+    console.warn('Three.js init error:', err);
+    threeReady = false;
+    document.getElementById('hudEngineBadge').textContent = '2D FALLBACK';
+  }
+}
+
+function buildWeapon3D(w) {
+  if (!threeReady) return;
+  while (gunPivot.children.length > 0) gunPivot.remove(gunPivot.children[0]);
+
+  gunModel = new THREE.Group();
+  const metalTex = makeBrushedMetalTexture();
+  const carbonTex = makeCarbonTexture();
+
+  const matMetal = new THREE.MeshStandardMaterial({
+    color: w.metal, metalness: 0.82, roughness: 0.30, bumpMap: metalTex, bumpScale: 0.015
+  });
+  const matDark = new THREE.MeshStandardMaterial({
+    color: w.accent, metalness: 0.35, roughness: 0.65, map: carbonTex
+  });
+  const matGlove = new THREE.MeshStandardMaterial({
+    color: 0x1b1f24, metalness: 0.1, roughness: 0.88, map: carbonTex
+  });
+  const matSleeve = new THREE.MeshStandardMaterial({
+    color: 0x2a333e, metalness: 0.05, roughness: 0.92
+  });
+  const matAccent = new THREE.MeshStandardMaterial({
+    color: 0x00e5ff, emissive: 0x00a8cc, emissiveIntensity: 0.6, metalness: 0.6, roughness: 0.2
+  });
+
+  // Receptor principal
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.115, w.bodyLen), matMetal);
+  body.position.set(0, 0, -w.bodyLen * 0.32);
+  gunModel.add(body);
+
+  // Guardamanos táctico biselado
+  const handguard = new THREE.Mesh(new THREE.BoxGeometry(0.078, 0.088, w.barrelLen * 0.62), matDark);
+  handguard.position.set(0, 0.005, -w.bodyLen * 0.55);
+  gunModel.add(handguard);
+
+  // Riel Picatinny superior ranurado
+  const railBase = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.014, w.bodyLen * 0.82), matDark);
+  railBase.position.set(0, 0.064, -w.bodyLen * 0.34);
+  gunModel.add(railBase);
+  const teeth = Math.floor(w.bodyLen * 18);
+  for (let i = 0; i < teeth; i++) {
+    const t = new THREE.Mesh(new THREE.BoxGeometry(0.046, 0.009, 0.018), matMetal);
+    t.position.set(0, 0.073, -0.02 - i * 0.036);
+    gunModel.add(t);
+  }
+
+  // Cañón + Bocacha / Silenciador
+  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.019, w.barrelLen, 16), matMetal);
+  barrel.rotation.x = Math.PI / 2;
+  barrel.position.set(0, 0.022, -w.bodyLen * 0.52 - w.barrelLen * 0.32);
+  gunModel.add(barrel);
+
+  const muzzle = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.024, 0.09, 16), matDark);
+  muzzle.rotation.x = Math.PI / 2;
+  muzzle.position.set(0, 0.022, -w.bodyLen * 0.52 - w.barrelLen * 0.78);
+  gunModel.add(muzzle);
+
+  // Cerrojo móvil (blowback)
+  boltMesh = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.045, 0.14), new THREE.MeshStandardMaterial({ color: 0x9aa4ae, metalness: 0.9, roughness: 0.2 }));
+  boltMesh.position.set(0.036, 0.025, -0.14);
+  gunModel.add(boltMesh);
+
+  // Cargador extraíble animado
+  magMesh = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.19, 0.075), matDark);
+  magMesh.position.set(0, -0.13, -0.16);
+  magMesh.rotation.x = w.twoHand ? 0.18 : 0.12;
+  gunModel.add(magMesh);
+
+  // Empuñadura pistola
+  const grip = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.17, 0.08), matDark);
+  grip.position.set(0, -0.11, 0.02);
+  grip.rotation.x = -0.26;
+  gunModel.add(grip);
+
+  // Mira holográfica o Telescópica (con torretas y lente)
+  if (w.scope) {
+    const scopeTube = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.28, 20), matDark);
+    scopeTube.rotation.x = Math.PI / 2;
+    scopeTube.position.set(0, 0.118, -0.18);
+    gunModel.add(scopeTube);
+
+    const objBell = new THREE.Mesh(new THREE.CylinderGeometry(0.046, 0.034, 0.09, 20), matMetal);
+    objBell.rotation.x = Math.PI / 2;
+    objBell.position.set(0, 0.118, -0.32);
+    gunModel.add(objBell);
+
+    const turretTop = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.03, 12), matMetal);
+    turretTop.position.set(0, 0.155, -0.18);
+    gunModel.add(turretTop);
+
+    const lens = new THREE.Mesh(
+      new THREE.CircleGeometry(0.028, 20),
+      new THREE.MeshBasicMaterial({ color: 0x00e5ff, transparent: true, opacity: 0.22, side: THREE.DoubleSide })
+    );
+    lens.position.set(0, 0.118, -0.04);
+    gunModel.add(lens);
+  } else {
+    const holoFrame = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.056, 0.082), matDark);
+    holoFrame.position.set(0, 0.105, -0.12);
+    gunModel.add(holoFrame);
+    const lens = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.054, 0.040),
+      new THREE.MeshBasicMaterial({ color: 0x00ff88, transparent: true, opacity: 0.18, side: THREE.DoubleSide })
+    );
+    lens.position.set(0, 0.105, -0.08);
+    gunModel.add(lens);
+    const dot = new THREE.Mesh(new THREE.CircleGeometry(0.0045, 12), new THREE.MeshBasicMaterial({ color: 0xff3b5c }));
+    dot.position.set(0, 0.105, -0.078);
+    gunModel.add(dot);
+  }
+
+  // Módulo láser lateral + haz verde sutil
+  const laserBox = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.032, 0.09), matDark);
+  laserBox.position.set(0.056, 0.015, -w.bodyLen * 0.56);
+  gunModel.add(laserBox);
+  const laserTip = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.012, 0.01), new THREE.MeshBasicMaterial({ color: 0x00ff66 }));
+  laserTip.position.set(0.056, 0.015, -w.bodyLen * 0.62 - 0.04);
+  gunModel.add(laserTip);
+  const beam = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.0018, 0.0018, 8.0, 6),
+    new THREE.MeshBasicMaterial({ color: 0x00ff66, transparent: true, opacity: 0.22 })
+  );
+  beam.rotation.x = Math.PI / 2;
+  beam.position.set(0.056, 0.015, -w.bodyLen * 0.62 - 4.04);
+  gunModel.add(beam);
+
+  // Tira LED táctica en el lateral (estilo Light Wars AR)
+  const ledStrip = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.012, 0.18), matAccent);
+  ledStrip.position.set(-0.044, 0.018, -0.18);
+  gunModel.add(ledStrip);
+
+  // Brazo y guante táctico principal (empuñadura)
+  const handR = new THREE.Mesh(new THREE.BoxGeometry(0.078, 0.092, 0.098), matGlove);
+  handR.position.set(0.012, -0.105, 0.045);
+  gunModel.add(handR);
+  const knuckleR = new THREE.Mesh(new THREE.BoxGeometry(0.082, 0.022, 0.045), matMetal);
+  knuckleR.position.set(0.012, -0.072, 0.022);
+  gunModel.add(knuckleR);
+  const armR = new THREE.Mesh(new THREE.CylinderGeometry(0.054, 0.068, 0.42, 12), matSleeve);
+  armR.rotation.x = Math.PI / 2.25;
+  armR.position.set(0.085, -0.22, 0.26);
+  gunModel.add(armR);
+
+  // Brazo de apoyo para armas largas
+  if (w.twoHand) {
+    const handL = new THREE.Mesh(new THREE.BoxGeometry(0.076, 0.072, 0.095), matGlove);
+    handL.position.set(-0.032, -0.042, -w.bodyLen * 0.56);
+    gunModel.add(handL);
+    const armL = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.066, 0.48, 12), matSleeve);
+    armL.rotation.z = -0.35;
+    armL.rotation.x = Math.PI / 2.6;
+    armL.position.set(-0.22, -0.18, -0.16);
+    gunModel.add(armL);
+  }
+
+  // Fogonazo 3D + Luz puntual
+  muzzleLight = new THREE.PointLight(0xffb347, 0, 4.5);
+  muzzleLight.position.set(0, 0.022, -w.bodyLen * 0.52 - w.barrelLen * 0.92);
+  gunModel.add(muzzleLight);
+
+  muzzleMesh = new THREE.Mesh(
+    new THREE.ConeGeometry(0.07, 0.22, 8),
+    new THREE.MeshBasicMaterial({ color: 0xffd27a, transparent: true, opacity: 0.0 })
+  );
+  muzzleMesh.rotation.x = -Math.PI / 2;
+  muzzleMesh.position.copy(muzzleLight.position);
+  gunModel.add(muzzleMesh);
+
+  gunPivot.add(gunModel);
+}
+
+function spawnCasing3D() {
+  if (!threeReady || !gunPivot) return;
+  const geo = new THREE.CylinderGeometry(0.008, 0.008, 0.036, 8);
+  const mat = new THREE.MeshStandardMaterial({ color: 0xd4a843, metalness: 0.9, roughness: 0.22 });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.copy(gunPivot.position);
+  mesh.position.x += (state.hand === 'right' ? 0.06 : -0.06);
+  mesh.position.y += 0.03;
+  scene3D.add(mesh);
+  casings.push({
+    mesh,
+    vx: (state.hand === 'right' ? 1 : -1) * (0.018 + Math.random() * 0.014),
+    vy: 0.026 + Math.random() * 0.012,
+    vz: -0.005 + Math.random() * 0.01,
+    rv: 0.28 + Math.random() * 0.2,
+    life: 1.0
+  });
+}
+
+function spawnTracer3D() {
+  if (!threeReady || !gunPivot) return;
+  const geo = new THREE.CylinderGeometry(0.004, 0.004, 1.4, 6);
+  const mat = new THREE.MeshBasicMaterial({ color: 0xffe49e, transparent: true, opacity: 0.85 });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.rotation.x = Math.PI / 2;
+  mesh.position.set(gunPivot.position.x, gunPivot.position.y + 0.02, -1.2);
+  scene3D.add(mesh);
+  tracers.push({ mesh, life: 1.0 });
+}
+
+// ================================================================
+//  REDIMENSIONADO
+// ================================================================
+function resize() {
+  const W = window.innerWidth, H = window.innerHeight;
+  simCanvas.width = hudCanvas.width = W;
+  simCanvas.height = hudCanvas.height = H;
+  if (renderer3D && camera3D) {
+    renderer3D.setSize(W, H);
+    camera3D.aspect = W / H;
+    camera3D.updateProjectionMatrix();
+  }
+}
+window.addEventListener('resize', resize);
+
+// Audio Web Audio
+let audioCtx = null;
+function playTone(freq, dur, type = 'square', vol = 0.14) {
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(40, freq * 0.22), audioCtx.currentTime + dur);
+    gain.gain.setValueAtTime(vol, audioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + dur);
+    osc.connect(gain); gain.connect(audioCtx.destination);
+    osc.start(); osc.stop(audioCtx.currentTime + dur);
+  } catch (e) {}
+}
+
+function showCamToast(msg, duration = 6000) {
+  const el = document.getElementById('camToast');
+  el.textContent = msg;
+  el.style.display = 'block';
+  clearTimeout(el._t);
+  el._t = setTimeout(() => { el.style.display = 'none'; }, duration);
+}
+
+// ================================================================
+//  CÁMARA REAL (GETUSERMEDIA ROBUSTO + DIAGNÓSTICO)
+// ================================================================
+async function initCamera() {
+  state.cameraActive = false;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    const isSecure = window.isSecureContext;
+    showCamToast(
+      isSecure
+        ? 'Tu navegador no soporta cámara (getUserMedia). Usando Modo Simulación.'
+        : 'La cámara requiere HTTPS o localhost en móvil. Súbelo a GitHub Pages / Netlify / Hostinger (https://). Usando Simulación.'
+    );
+    state.useCamera = false;
+    videoFeed.style.display = 'none';
+    return false;
+  }
+
+  let stream = null;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } },
+      audio: false
+    });
+  } catch (err1) {
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+    } catch (err2) {
+      const code = err2 && err2.name ? err2.name : 'Error';
+      let reason = 'No se pudo iniciar la cámara.';
+      if (code === 'NotAllowedError') reason = 'Permiso de cámara denegado (o bloqueado por el visor). Permite la cámara en los ajustes del navegador.';
+      if (code === 'NotFoundError') reason = 'No se detectó ninguna cámara en este dispositivo.';
+      if (code === 'NotReadableError') reason = 'La cámara está siendo usada por otra app.';
+      showCamToast(`${reason} [${code}] — Activando Modo Simulación.`);
+      state.useCamera = false;
+      videoFeed.style.display = 'none';
+      return false;
+    }
+  }
+
+  try {
+    videoFeed.srcObject = stream;
+    videoFeed.style.display = 'block';
+    await videoFeed.play();
+    state.cameraActive = true;
+    state.useCamera = true;
+    return true;
+  } catch (playErr) {
+    showCamToast('Cámara conectada pero el vídeo no pudo reproducirse automáticamente. Pulsa de nuevo.');
+    state.useCamera = false;
+    videoFeed.style.display = 'none';
+    return false;
+  }
+}
+
+function stopCamera() {
+  if (videoFeed.srcObject) {
+    videoFeed.srcObject.getTracks().forEach(t => t.stop());
+    videoFeed.srcObject = null;
+  }
+  videoFeed.style.display = 'none';
+  state.cameraActive = false;
+}
+
+function initOrientation() {
+  const handler = (e) => {
+    if (e.alpha !== null) state.yaw = (e.alpha + state.northOffset + state.declination + 360) % 360;
+    if (e.beta !== null) state.pitch = (e.beta - 90) - state.pitchOffset;
+  };
+  if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+    DeviceOrientationEvent.requestPermission().then(res => {
+      if (res === 'granted') window.addEventListener('deviceorientation', handler);
+    }).catch(() => {});
+  } else {
+    window.addEventListener('deviceorientation', handler);
+  }
+}
+
+// Ratón en PC para apuntar en simulación
+window.addEventListener('mousemove', e => {
+  if (!state.inGame || state.cameraActive) return;
+  const nx = (e.clientX / window.innerWidth) - 0.5;
+  const ny = (e.clientY / window.innerHeight) - 0.5;
+  state.yaw = (nx * 90 * state.sens + 360) % 360;
+  state.pitch = (-ny * 50 * state.sens) - state.pitchOffset;
+});
+
+// ================================================================
+//  LUZ AMBIENTAL REAL (32x32 cada 220ms)
+// ================================================================
+setInterval(() => {
+  if (!state.cameraActive || videoFeed.readyState < 2) return;
+  try {
+    lightCtx.drawImage(videoFeed, 0, 0, 32, 32);
+    const data = lightCtx.getImageData(0, 0, 32, 32).data;
+    let sum = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      sum += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+    }
+    const lum = (sum / (32 * 32)) / 255;
+    state.ambientLight = Math.max(0.22, Math.min(1.0, lum * 1.15));
+    if (hemiLight && dirLight) {
+      hemiLight.intensity = 0.45 + state.ambientLight * 0.95;
+      dirLight.intensity = 0.55 + state.ambientLight * 1.15;
+    }
+    document.getElementById('hudLight').textContent = `LUZ ${Math.round(state.ambientLight * 100)}%`;
+  } catch (e) {}
+}, 220);
+
+// ================================================================
+//  NAVEGACIÓN Y BOTONES GLOBALES
+// ================================================================
+window.startGame = async function(useCamera) {
+  state.useCamera = useCamera;
+  state.mode = document.getElementById('modeSelect').value;
+  const room = document.getElementById('roomCode').value.trim();
+  document.getElementById('roomStatus').textContent = room ? `SALA: ${room}` : 'OFFLINE / LOCAL';
+  document.getElementById('hudModeBadge').textContent = state.mode.toUpperCase();
+
+  if (state.mode === 'sniper') state.weaponIdx = 5;
+  else if (state.mode === 'chamber') state.weaponIdx = 4;
+  equipWeapon(state.weaponIdx, true);
+
+  document.getElementById('menuModal').classList.add('hidden');
+  document.getElementById('uiLayer').classList.remove('hidden');
+  document.getElementById('compassBar').classList.remove('hidden');
+  state.inGame = true;
+  state.hp = 100;
+  state.heat = 0;
+  state.overheated = false;
+  state.target.hp = 100;
+  updateHud();
+
+  if (useCamera) {
+    await initCamera();
+    initOrientation();
+  } else {
+    stopCamera();
+  }
+};
+
+window.returnToMenu = function() {
+  state.inGame = false;
+  stopFire();
+  stopCamera();
+  state.ads = false;
+  document.getElementById('scopeOverlay').style.display = 'none';
+  document.getElementById('uiLayer').classList.add('hidden');
+  document.getElementById('compassBar').classList.add('hidden');
+  document.getElementById('iffBanner').style.display = 'none';
+  closeModals();
+  document.getElementById('menuModal').classList.remove('hidden');
+};
+
+window.restartMatch = function() {
+  closeModals();
+  state.hp = 100;
+  state.heat = 0;
+  state.overheated = false;
+  state.target.hp = 100;
+  equipWeapon(state.weaponIdx, true);
+  state.inGame = true;
+  updateHud();
+};
+
+window.closeModals = function() {
+  ['scannerModal', 'calModal', 'shopModal', 'endModal'].forEach(id => {
+    document.getElementById(id).classList.add('hidden');
+  });
+};
+
+window.openCalibration = function() {
+  document.getElementById('calModal').classList.remove('hidden');
+  updateCalUI();
+};
+window.setHeightPreset = function(cm) {
+  document.getElementById('calHeight').value = cm;
+  updateCalUI();
+};
+window.setHand = function(h) {
+  state.hand = h;
+  updateCalUI();
+};
+window.calibrateHorizon = function() {
+  state.pitchOffset = state.pitch + state.pitchOffset;
+  state.floatingTexts.push({ x: window.innerWidth / 2, y: window.innerHeight * 0.35, text: 'HORIZONTE 0° CALIBRADO', color: '#00e5ff', life: 1.2 });
+};
+window.calibrateNorth = function() {
+  state.northOffset = -state.yaw;
+  state.floatingTexts.push({ x: window.innerWidth / 2, y: window.innerHeight * 0.30, text: 'NORTE IFF CALIBRADO', color: '#00ff88', life: 1.2 });
+};
+window.updateCalUI = function() {
+  state.heightCm = parseInt(document.getElementById('calHeight').value, 10);
+  state.sens = parseFloat(document.getElementById('calSens').value);
+  state.declination = parseInt(document.getElementById('calDecl').value, 10);
+  document.getElementById('calHeightVal').textContent = state.heightCm + ' cm';
+  document.getElementById('calSensVal').textContent = state.sens.toFixed(1) + 'x';
+  document.getElementById('calDeclVal').textContent = state.declination + '°';
+  const camH = Math.round(state.heightCm * (state.stance === 'standing' ? 0.93 : state.stance === 'crouching' ? 0.62 : 0.25));
+  document.getElementById('calCamHeight').textContent = camH + ' cm';
+  document.getElementById('calHandLabel').textContent = state.hand === 'right' ? 'DIESTRO' : 'ZURDO';
+  updateHud();
+};
+window.setStance = function(s) {
+  state.stance = s;
+  updateCalUI();
+};
+
+// Escáner biométrico
+const SCAN_PHASES = [
+  { label: '1/4 · FRENTE', text: 'Coloca al rival de frente a 2–3 metros con fondo uniforme y buena luz.' },
+  { label: '2/4 · ESPALDA', text: 'Pide al rival que gire de espaldas manteniendo los brazos ligeramente separados.' },
+  { label: '3/4 · PERFIL IZQ', text: 'Giro de 90° mostrando el perfil izquierdo completo de cabeza a pies.' },
+  { label: '4/4 · PERFIL DER', text: 'Última captura: perfil derecho para cerrar la malla anatómica 360°.' },
+];
+window.openScanner = function() {
+  document.getElementById('scannerModal').classList.remove('hidden');
+  updateScanUI();
+};
+window.captureScanStep = function() {
+  if (state.scanStep < 4) {
+    state.scanStep++;
+    state.scanPct = state.scanStep * 25;
+    playTone(620 + state.scanStep * 90, 0.14, 'sine', 0.12);
+    updateScanUI();
+  }
+};
+window.resetScanner = function() {
+  state.scanStep = 0;
+  state.scanPct = 0;
+  updateScanUI();
+};
+function updateScanUI() {
+  const idx = Math.min(state.scanStep, 3);
+  document.getElementById('scanPhaseBadge').textContent = state.scanStep >= 4 ? 'COMPLETADO 4/4' : SCAN_PHASES[idx].label;
+  document.getElementById('scanInstruction').textContent = state.scanStep >= 4
+    ? 'Escaneo biométrico completado. El rival está registrado con mapa de calor anatómico y firma de color.'
+    : SCAN_PHASES[idx].text;
+  document.getElementById('scanProgress').style.width = state.scanPct + '%';
+  document.getElementById('scanPctText').textContent = 'Píxeles válidos: ' + state.scanPct + '%';
+  document.getElementById('scanEstText').textContent = state.scanStep >= 1 ? 'Estatura est.: 180 cm · Hombros: 46 cm' : 'Estatura est.: -- cm · Hombros: -- cm';
+  document.getElementById('chkStable').className = state.scanStep >= 1 ? 'check-pill ok' : 'check-pill warn';
+  document.getElementById('chkStable').lastElementChild.textContent = state.scanStep >= 1 ? 'OK' : 'MANTÉN';
+}
+
+// Tienda
+window.openShop = function() {
+  document.getElementById('shopModal').classList.remove('hidden');
+  document.getElementById('shopCredits').textContent = state.credits + ' CR';
+  const list = document.getElementById('weaponList');
+  list.innerHTML = '';
+  WEAPONS.forEach((w, i) => {
+    const div = document.createElement('div');
+    div.className = 'card' + (state.weaponIdx === i ? ' active' : '');
+    div.innerHTML = `
+      <div class="row" style="justify-content:space-between;">
+        <strong style="font-size:12px;">${w.name}</strong>
+        <span class="badge ${w.owned ? 'green' : 'amber'}">${w.owned ? 'EN PROPIEDAD' : w.price + ' CR'}</span>
+      </div>
+      <div style="font-size:11px; color:var(--muted); margin:6px 0;">
+        Daño: ${w.dmg} · Carg: ${w.mag} · Cad: ${w.rpm} rpm
+      </div>
+      <button type="button" class="small ${w.owned ? 'primary' : ''}" style="width:100%;" onclick="buyOrEquip(${i})">
+        ${state.weaponIdx === i ? 'EQUIPADA' : (w.owned ? 'EQUIPAR' : 'COMPRAR')}
+      </button>
+    `;
+    list.appendChild(div);
+  });
+};
+window.buyOrEquip = function(i) {
+  const w = WEAPONS[i];
+  if (!w.owned) {
+    if (state.credits < w.price) { alert('Créditos insuficientes.'); return; }
+    state.credits -= w.price;
+    w.owned = true;
+  }
+  equipWeapon(i, false);
+  openShop();
+};
+function equipWeapon(i, fullReset) {
+  state.weaponIdx = i;
+  const w = WEAPONS[i];
+  state.ammo = state.mode === 'chamber' ? 1 : w.mag;
+  state.reserve = fullReset ? w.res : state.reserve;
+  if (!w.scope && state.ads) toggleADS();
+  buildWeapon3D(w);
+  updateHud();
+}
+
+window.toggleADS = function() {
+  state.ads = !state.ads;
+  const w = WEAPONS[state.weaponIdx];
+  document.getElementById('scopeOverlay').style.display = (state.ads && w.scope) ? 'block' : 'none';
+};
+window.toggleXray = function() {
+  state.xray = !state.xray;
+  document.getElementById('xrayBtn').textContent = 'RAYOS X: ' + (state.xray ? 'ON' : 'OFF');
+};
+window.toggleIFF = function() {
+  state.iffEnabled = !state.iffEnabled;
+  document.getElementById('iffBtn').textContent = 'IFF: ' + (state.iffEnabled ? 'ON' : 'OFF');
+};
+
+window.reloadWeapon = function() {
+  if (state.reloading) return;
+  const w = WEAPONS[state.weaponIdx];
+  if (state.reserve <= 0 || state.ammo >= w.mag) return;
+  state.reloading = true;
+  state.reloadProg = 0;
+  playTone(260, 0.25, 'triangle', 0.1);
+  const start = performance.now();
+  const dur = w.reload * 1000;
+  const iv = setInterval(() => {
+    state.reloadProg = Math.min(1, (performance.now() - start) / dur);
+    if (state.reloadProg >= 1) {
+      clearInterval(iv);
+      const take = Math.min(w.mag - state.ammo, state.reserve);
+      state.ammo += take;
+      state.reserve -= take;
+      state.reloading = false;
+      state.reloadProg = 0;
+      playTone(480, 0.1, 'sine', 0.12);
+      updateHud();
+    }
+  }, 30);
+};
+
+// Eventos del botón FUEGO (pointer + touch fallback)
+const fireBtn = document.getElementById('fireBtn');
+let fireInterval = null;
+function startFire() {
+  if (!state.inGame) return;
+  state.firing = true;
+  shoot();
+  const w = WEAPONS[state.weaponIdx];
+  if (w.rpm > 350) {
+    clearInterval(fireInterval);
+    fireInterval = setInterval(() => { if (state.firing) shoot(); }, 60000 / w.rpm);
+  }
+}
+function stopFire() {
+  state.firing = false;
+  clearInterval(fireInterval);
+}
+fireBtn.addEventListener('pointerdown', e => { e.preventDefault(); startFire(); });
+fireBtn.addEventListener('pointerup', e => { e.preventDefault(); stopFire(); });
+fireBtn.addEventListener('pointerleave', stopFire);
+fireBtn.addEventListener('pointercancel', stopFire);
+
+function shoot() {
+  if (state.reloading || !state.inGame || state.overheated) return;
+  const w = WEAPONS[state.weaponIdx];
+  const now = performance.now();
+  if (now - state.lastShot < 60000 / w.rpm) return;
+  if (state.ammo <= 0) { reloadWeapon(); return; }
+
+  state.lastShot = now;
+  state.ammo--;
+  state.shots++;
+  state.recoilKick = Math.min(1, state.recoilKick + w.recoil * 15);
+  state.blowback = 1.0;
+  state.muzzleFlash = 1.0;
+  state.heat = Math.min(100, state.heat + w.heatPerShot);
+  if (state.heat >= 100) {
+    state.overheated = true;
+    state.floatingTexts.push({ x: window.innerWidth / 2, y: window.innerHeight * 0.42, text: '¡SOBRECALENTAMIENTO!', color: '#ff3b5c', life: 1.1 });
+  }
+
+  playTone(w.id === 'sniper' ? 120 : (w.id === 'shotgun' ? 95 : 210), 0.13, 'sawtooth', 0.18);
+  if (navigator.vibrate) navigator.vibrate(25);
+  spawnCasing3D();
+  spawnTracer3D();
+
+  // Hit-detection por cápsulas anatómicas
+  const cx = window.innerWidth / 2, cy = window.innerHeight / 2;
+  const t = state.target;
+  const tx = t.x * window.innerWidth, ty = t.y * window.innerHeight;
+  const scale = (18 / Math.max(6, t.dist)) * (state.ads ? 1.35 : 1.0);
+  const bodyH = 190 * scale, bodyW = 64 * scale;
+
+  let zone = null, mult = 0;
+  if (Math.hypot(cx - tx, cy - (ty - bodyH * 0.42)) < bodyW * 0.32) { zone = 'CABEZA'; mult = 2.5; state.headshots++; }
+  else if (Math.abs(cx - tx) < bodyW * 0.2 && cy > ty - bodyH * 0.34 && cy < ty - bodyH * 0.26) { zone = 'CUELLO'; mult = 2.0; }
+  else if (Math.abs(cx - tx) < bodyW * 0.45 && cy >= ty - bodyH * 0.26 && cy <= ty + bodyH * 0.05) { zone = 'PECHO'; mult = 1.4; }
+  else if (Math.abs(cx - tx) < bodyW * 0.42 && cy > ty + bodyH * 0.05 && cy <= ty + bodyH * 0.2) { zone = 'ABDOMEN'; mult = 1.1; }
+  else if (Math.abs(cx - tx) < bodyW * 0.48 && cy > ty + bodyH * 0.2 && cy <= ty + bodyH * 0.56) { zone = 'PIERNA'; mult = 0.8; }
+
+  if (zone) {
+    state.hits++;
+    state.hitMarker = 1.0;
+    const dmg = state.mode === 'chamber' ? 100 : Math.round(w.dmg * mult);
+    t.hp = Math.max(0, t.hp - dmg);
+    state.floatingTexts.push({ x: cx + (Math.random() * 20 - 10), y: cy - 28, text: `${zone} -${dmg}`, color: zone === 'CABEZA' ? '#ff3b5c' : '#00ff88', life: 0.9 });
+    if (t.hp <= 0) {
+      state.kills++;
+      state.credits += 250;
+      document.getElementById('endTitle').textContent = '¡OBJETIVO ELIMINADO!';
+      document.getElementById('endStats').textContent = `Bajas: ${state.kills} · Precisión: ${Math.round((state.hits / Math.max(1, state.shots)) * 100)}% · Headshots: ${state.headshots} · +250 CR`;
+      document.getElementById('endModal').classList.remove('hidden');
+      state.inGame = false;
+      stopFire();
+    }
+  } else {
+    state.floatingTexts.push({ x: cx, y: cy - 22, text: 'FALLO', color: '#8aa0ad', life: 0.45 });
+  }
+  updateHud();
+}
+
+function updateHud() {
+  const w = WEAPONS[state.weaponIdx];
+  document.getElementById('hudWeaponName').textContent = w.name.toUpperCase();
+  document.getElementById('hudAmmo').textContent = `${state.ammo} / ${state.reserve}`;
+  document.getElementById('hudCoins').textContent = `${state.credits} CR`;
+  document.getElementById('hudStance').textContent = `${state.stance === 'standing' ? 'DE PIE' : state.stance === 'crouching' ? 'AGACHADO' : 'TUMBADO'} (${state.heightCm}cm)`;
+  document.getElementById('hudTemp').textContent = `TEMP ${Math.round(state.heat)}%`;
+  document.getElementById('heatFill').style.width = state.heat + '%';
+  const hpFill = document.getElementById('hpFill');
+  hpFill.style.width = state.hp + '%';
+  hpFill.className = 'hp-fill' + (state.hp < 35 ? ' low' : '');
+}
+
+function drawCompass() {
+  const deg = Math.round((state.yaw % 360 + 360) % 360);
+  const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SO', 'O', 'NO'];
+  const card = dirs[Math.round(deg / 45) % 8];
+  document.getElementById('compassBar').textContent = `${card} · ${deg}°`;
+}
+
+function drawRadar() {
+  const c = radarCtx, R = 49;
+  c.clearRect(0, 0, 98, 98);
+  c.strokeStyle = 'rgba(0,229,255,0.25)';
+  [16, 31, 46].forEach(r => { c.beginPath(); c.arc(R, R, r, 0, Math.PI * 2); c.stroke(); });
+  c.fillStyle = 'rgba(0,229,255,0.12)';
+  c.beginPath(); c.moveTo(R, R); c.arc(R, R, 46, -Math.PI * 0.72, -Math.PI * 0.28); c.closePath(); c.fill();
+  c.fillStyle = '#00e5ff'; c.beginPath(); c.arc(R, R, 3.5, 0, Math.PI * 2); c.fill();
+  const dx = (state.target.x - 0.5) * 68;
+  const dy = -Math.min(38, state.target.dist * 1.4);
+  c.fillStyle = '#ff3b5c'; c.beginPath(); c.arc(R + dx, R + dy, 4, 0, Math.PI * 2); c.fill();
+}
+
+// ================================================================
+//  BUCLE PRINCIPAL
+// ================================================================
+function loop(now) {
+  const W = simCanvas.width, H = simCanvas.height;
+  simCtx.clearRect(0, 0, W, H);
+  hudCtx.clearRect(0, 0, W, H);
+
+  // Enfriamiento cañón
+  if (state.heat > 0) {
+    state.heat = Math.max(0, state.heat - 0.22);
+    if (state.overheated && state.heat <= 25) state.overheated = false;
+    document.getElementById('heatFill').style.width = state.heat + '%';
+    document.getElementById('hudTemp').textContent = `TEMP ${Math.round(state.heat)}%`;
+  }
+
+  // Fondo táctico si NO hay cámara real activa
+  if (!state.cameraActive) {
+    const grad = simCtx.createLinearGradient(0, 0, 0, H);
+    grad.addColorStop(0, '#0f1e2e');
+    grad.addColorStop(0.55, '#1b2e40');
+    grad.addColorStop(1, '#0b131b');
+    simCtx.fillStyle = grad;
+    simCtx.fillRect(0, 0, W, H);
+    simCtx.strokeStyle = 'rgba(0,229,255,0.12)';
+    for (let i = 0; i < 8; i++) {
+      const y = H * 0.52 + i * i * 9;
+      simCtx.beginPath(); simCtx.moveTo(0, y); simCtx.lineTo(W, y); simCtx.stroke();
+    }
+  }
+
+  if (state.inGame) {
+    const t = state.target;
+    t.x += t.vx;
+    if (t.x > 0.78 || t.x < 0.22) t.vx *= -1;
+    const tx = t.x * W, ty = t.y * H;
+    const scale = (18 / Math.max(6, t.dist)) * (state.ads ? 1.35 : 1.0);
+    const bodyH = 190 * scale, bodyW = 64 * scale;
+
+    if (!state.cameraActive || state.xray) {
+      simCtx.save();
+      simCtx.fillStyle = state.xray ? 'rgba(0,229,255,0.45)' : '#1c2a36';
+      simCtx.fillRect(tx - bodyW * 0.36, ty + bodyH * 0.2, bodyW * 0.28, bodyH * 0.35);
+      simCtx.fillRect(tx + bodyW * 0.08, ty + bodyH * 0.2, bodyW * 0.28, bodyH * 0.35);
+      simCtx.fillStyle = state.xray ? 'rgba(255,179,0,0.5)' : t.shirtColor;
+      simCtx.fillRect(tx - bodyW * 0.44, ty - bodyH * 0.26, bodyW * 0.88, bodyH * 0.46);
+      simCtx.beginPath();
+      simCtx.arc(tx, ty - bodyH * 0.42, bodyW * 0.28, 0, Math.PI * 2);
+      simCtx.fillStyle = state.xray ? 'rgba(255,59,92,0.72)' : '#d9b59a';
+      simCtx.fill();
+      simCtx.restore();
+    }
+
+    // Barra de vida sobre rival
+    hudCtx.fillStyle = 'rgba(0,0,0,0.6)';
+    hudCtx.fillRect(tx - 32, ty - bodyH * 0.64, 64, 6);
+    hudCtx.fillStyle = t.hp > 40 ? '#00ff88' : '#ff3b5c';
+    hudCtx.fillRect(tx - 32, ty - bodyH * 0.64, 64 * (t.hp / t.maxHp), 6);
+
+    // Banner IFF
+    const banner = document.getElementById('iffBanner');
+    if (state.iffEnabled && Math.abs(t.x - 0.5) < 0.14) {
+      banner.style.display = 'block';
+      banner.textContent = `BLANCO CONFIRMADO: ${t.name.toUpperCase()} · ${t.dist}m`;
+    } else {
+      banner.style.display = 'none';
+    }
+
+    // Mira central
+    const cx = W / 2, cy = H / 2;
+    const gap = 8 + state.recoilKick * 18;
+    hudCtx.strokeStyle = state.hitMarker > 0 ? '#ff3b5c' : '#00e5ff';
+    hudCtx.lineWidth = 2;
+    hudCtx.beginPath();
+    hudCtx.moveTo(cx - gap - 10, cy); hudCtx.lineTo(cx - gap, cy);
+    hudCtx.moveTo(cx + gap, cy); hudCtx.lineTo(cx + gap + 10, cy);
+    hudCtx.moveTo(cx, cy - gap - 10); hudCtx.lineTo(cx, cy - gap);
+    hudCtx.moveTo(cx, cy + gap); hudCtx.lineTo(cx, cy + gap + 10);
+    hudCtx.stroke();
+
+    // Render 3D del arma
+    if (threeReady && gunPivot) {
+      const dir = state.hand === 'right' ? 1 : -1;
+      const targetX = state.ads ? 0 : dir * 0.24;
+      const targetY = state.ads ? -0.105 : -0.19;
+      const targetZ = state.ads ? -0.34 : -0.46;
+      const swayX = Math.sin(now * 0.0022) * 0.005;
+      const swayY = Math.cos(now * 0.0038) * 0.004;
+
+      gunPivot.position.x += (targetX + swayX - gunPivot.position.x) * 0.18;
+      gunPivot.position.y += (targetY + swayY + state.recoilKick * 0.03 - gunPivot.position.y) * 0.18;
+      gunPivot.position.z += (targetZ + state.recoilKick * 0.065 - gunPivot.position.z) * 0.18;
+
+      const reloadTilt = state.reloading ? Math.sin(state.reloadProg * Math.PI) * 0.65 : 0;
+      gunPivot.rotation.x = state.recoilKick * 0.16 - reloadTilt * 0.35;
+      gunPivot.rotation.z = dir * reloadTilt * 0.45;
+      gunPivot.rotation.y = (dir === -1 ? 0.04 : -0.04);
+
+      if (boltMesh) boltMesh.position.z = -0.14 + state.blowback * 0.06;
+      if (magMesh) magMesh.position.y = -0.13 - (state.reloading ? Math.sin(state.reloadProg * Math.PI) * 0.24 : 0);
+      if (muzzleLight && muzzleMesh) {
+        muzzleLight.intensity = state.muzzleFlash * 3.8;
+        muzzleMesh.material.opacity = state.muzzleFlash * 0.9;
+        muzzleMesh.rotation.z += 0.7;
+      }
+
+      // Física de casquillos
+      for (let i = casings.length - 1; i >= 0; i--) {
+        const c = casings[i];
+        c.mesh.position.x += c.vx; c.mesh.position.y += c.vy; c.mesh.position.z += c.vz;
+        c.vy -= 0.0028; c.mesh.rotation.x += c.rv; c.mesh.rotation.z += c.rv * 0.7;
+        c.life -= 0.025;
+        if (c.life <= 0) { scene3D.remove(c.mesh); casings.splice(i, 1); }
+      }
+      // Trazadoras
+      for (let i = tracers.length - 1; i >= 0; i--) {
+        const tr = tracers[i];
+        tr.mesh.position.z -= 1.25;
+        tr.life -= 0.14;
+        tr.mesh.material.opacity = Math.max(0, tr.life * 0.8);
+        if (tr.life <= 0) { scene3D.remove(tr.mesh); tracers.splice(i, 1); }
+      }
+
+      renderer3D.render(scene3D, camera3D);
+    }
+
+    drawCompass();
+    drawRadar();
+  }
+
+  // Textos flotantes
+  for (let i = state.floatingTexts.length - 1; i >= 0; i--) {
+    const f = state.floatingTexts[i];
+    hudCtx.font = 'bold 14px system-ui';
+    hudCtx.fillStyle = f.color;
+    hudCtx.textAlign = 'center';
+    hudCtx.fillText(f.text, f.x, f.y);
+    f.y -= 1.2; f.life -= 0.024;
+    if (f.life <= 0) state.floatingTexts.splice(i, 1);
+  }
+
+  state.recoilKick *= 0.80;
+  state.blowback *= 0.74;
+  state.muzzleFlash *= 0.55;
+  state.hitMarker = Math.max(0, state.hitMarker - 0.08);
+  requestAnimationFrame(loop);
+}
+
+// Arranque seguro después de cargar DOM + Three.js
+window.addEventListener('DOMContentLoaded', () => {
+  resize();
+  initThree();
+  requestAnimationFrame(loop);
+});
+</script>
+</body>
+</html>
